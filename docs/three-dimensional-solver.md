@@ -93,6 +93,16 @@ Use `cell_gh200_3d_two_gpu` with the same run arguments plus
 It requires two matching GPUs with CUDA peer access. Each GPU must fit the
 full simulation in memory.
 
+In a fresh two-GPU run with `--slab-top lid`, 32 GPU blocks share the moment
+sums for each cell that has outgrown its initial brick. This keeps a large
+population of enlarged cells from falling back to one block per cell.
+`--promoted-measure-shards 0` selects the single-block sum; `-1` selects the
+occupancy-based count. Restarts retain their stored policy. To switch an
+existing checkpoint to 32, start a new output segment with
+`--promoted-measure-shards 32 --allow-promoted-measure-regroup`. This
+changes the floating-point summation order, not the fields loaded or the
+sequence of tumble events.
+
 Whole cells are assigned by their position along `y`. The partition is chosen
 at initialization or restart to balance the allocated update tiles, then held
 fixed for that segment. As cells move, ownership follows this partition; the

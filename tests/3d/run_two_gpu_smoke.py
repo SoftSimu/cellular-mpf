@@ -98,14 +98,15 @@ def recorded_frames(path):
     return result
 
 
-def run(executable, directory, target, *, two=False, checkpoint=None):
+def run(executable, directory, target, *, two=False, checkpoint=None, lid=False, shards=None):
     directory.mkdir()
     if checkpoint is None:
-        arguments = ['--geometry', 'channel', '--channel-height', '8', '--N', '4',
-                     '--radius', '4', '--lambda', '2', '--rho', '.02', '--brick-edge', '48',
-                     '--kappa', '.1', '--wall-kappa', '.1', '--dt', '.01',
-                     '--tau', '.015', '--v-A', '.01', '--aging-time', '0',
-                     '--seed', '1234', '--polarity-seed', '5678', '--measure-shards', '1']
+        arguments = (['--geometry', 'slab', '--slab-top', 'lid', '--slab-height', '16'] if lid
+                     else ['--geometry', 'channel', '--channel-height', '8', '--wall-kappa', '.1'])
+        arguments += ['--N', '4', '--radius', '4', '--lambda', '2', '--rho', '.02',
+                      '--brick-edge', '48', '--kappa', '.1', '--dt', '.01',
+                      '--tau', '.015', '--v-A', '.01', '--aging-time', '0',
+                      '--seed', '1234', '--polarity-seed', '5678', '--measure-shards', '1']
     else:
         arguments = ['-c', str(checkpoint)]
     arguments += ['--t-end', str(target), '--memory-mode', 'throughput',
@@ -115,8 +116,22 @@ def run(executable, directory, target, *, two=False, checkpoint=None):
                   '--surface-compression', 'none', '--print-interval', '0']
     if two:
         arguments += ['--device', '0', '--peer-device', '1']
+    if shards is not None:
+        arguments += ['--promoted-measure-shards', str(shards)]
     subprocess.run([str(executable), *arguments], cwd=directory, check=True)
     return directory / 'checkpoints/checkpoint.pf3d'
+
+
+def check_lid_grouping(executable, root):
+    for policy in (None, 0, -1):
+        expected = 32 if policy is None else policy
+        first = root / f'lid-{expected}'
+        checkpoint = run(executable, first, .02, two=True, lid=True, shards=policy)
+        continued = root / f'lid-{expected}-resume'
+        run(executable, continued, .03, two=True, checkpoint=checkpoint)
+        for segment in (first, continued):
+            if f'promoted_measure_policy={expected}' not in (segment / 'trajectory.txt').read_text().split():
+                raise RuntimeError(f'{segment.name}: expected promoted policy {expected}')
 
 
 def main():
@@ -143,6 +158,7 @@ def main():
             raise RuntimeError('one/two-GPU or split-restart interface samples differ')
         if not any(cell[3] for _, cells in whole_frames for cell in cells):
             raise RuntimeError('smoke test did not exercise a tumble')
+        check_lid_grouping(executable, root)
     print('GH200_TWO_GPU_SMOKE_PASS')
 
 

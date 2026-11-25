@@ -185,6 +185,11 @@ bool TwoGpuSim3D::init_fresh(const SimParams3D& params, const RunOptions3D& opti
     if (sim_[0]) return fail("construct a new coordinator to initialize another run");
     RunOptions3D resolved = options;
     if (!preflight(params, &resolved)) return false;
+    // A single occupancy wave can leave only one block per enlarged cell.
+    // Fix the grouping on both devices; restarts use the checkpoint's policy.
+    if ((params.boundary_flags & kBoundaryLid3D) &&
+        !resolved.promoted_measure_shards_supplied && resolved.promoted_measure_shards == 0)
+        resolved.promoted_measure_shards = 32;
     sim_[0] = std::make_unique<Sim3D>();
     return sim_[0]->init_fresh(params, resolved) && initialize();
 }

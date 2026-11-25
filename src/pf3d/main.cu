@@ -104,11 +104,14 @@ void usage(const char* program) {
         "  --allow-measure-regroup   resume-only opt-in to a new explicit\n"
         "                            --measure-shards count; preserves fields\n"
         "                            and tumble state, changes rounding\n"
-        "  --promoted-measure-shards <int>  promoted-measurement CTAs per\n"
-        "                            cell; 0 keeps the bitwise one-CTA fold,\n"
-        "                            -1 selects the occupancy-derived count;\n"
-        "                            sharded folds change reduction grouping\n"
-        "                            and are not bitwise vs the 1-CTA fold (0)\n"
+        "  --promoted-measure-shards <int>  blocks per enlarged cell for moment sums:\n"
+        "                            0 uses one block, -1 fits an occupancy wave,\n"
+        "                            1..64 sets a fixed count. Resumes keep the stored policy.\n"
+#ifdef PF_TWO_GPU_SUBSTRATE
+        "                            Fresh runs: 32 with --slab-top lid, otherwise 0.\n"
+#else
+        "                            Fresh runs: 0.\n"
+#endif
         "  --allow-promoted-measure-regroup  resume-only opt-in to changing\n"
         "                            --promoted-measure-shards (must be explicit);\n"
         "                            preserves loaded fields and tumble state,\n"
