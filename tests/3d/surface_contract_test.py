@@ -53,9 +53,9 @@ def sparse_cell(phi, gid=11, origin=(-20, 70, -4)):
                         (1.0, 0.0, 0.0), (0.0, 0.0, 0.0), 3, 0, data)
 
 
-def make_file(cells_by_step):
+def make_file(cells_by_step, codec=0, chunk_vertices=None):
     # Channel Nz16, H10, padding3, exactly matching the small GPU smoke geometry.
-    values = [b'PF3SUR1\0', 1, surface.FILE.size, 1, 11, 0,
+    values = [b'PF3SUR1\0', 1, surface.FILE.size, 1, 11, codec,
               surface.VERTEX.size, surface.CELL.size, surface.FRAME.size,
               96, 96, 16, 1., 1., 1., 0.001, 0.02, 0.5, 10, 10, 3,
               10., 1., 1., 0, 1, 1, 0]
@@ -68,10 +68,23 @@ def make_file(cells_by_step):
         frame += surface.CELL.pack(cell.id, *cell.origin, cell.edge, 0, cell.vertex_count,
                                    cell.gamma, cell.active_speed, cell.radius, 0.,
                                    *cell.polarity, *cell.velocity, cell.tumbles, cell.flags)
-        if cell.vertex_count:
-            frame += surface.CHUNK.pack(b'P3SCHK1\0', cell.vertex_count,
-                                        len(cell.data), zlib.crc32(cell.data))
-            frame += cell.data
+        chunk_bytes = 12 * (chunk_vertices or max(1, cell.vertex_count))
+        for start in range(0, len(cell.data), chunk_bytes):
+            raw_chunk = cell.data[start:start+chunk_bytes]
+            data = raw_chunk
+            if codec == 2:
+                previous = (0, 0, 0)
+                rows = []
+                for words in struct.iter_unpack('<3I', data):
+                    rows.append(struct.pack('<3I', *((a-b) & 0xffffffff for a,b in zip(words,previous))))
+                    previous = words
+                data = b''.join(bytes(lane) for lane in zip(*rows))
+            if codec:
+                import zstandard as zstd
+                data = zstd.ZstdCompressor(level=1).compress(data)
+            frame += surface.CHUNK.pack(b'P3SCHK1\0', len(raw_chunk)//12,
+                                        len(data), zlib.crc32(raw_chunk))
+            frame += data
         raw += frame
         raw += surface.FOOTER.pack(b'P3SCMT1\0', step, cell.vertex_count, zlib.crc32(frame))
         commits.append(len(raw))
@@ -80,6 +93,29 @@ def make_file(cells_by_step):
 
 
 class SurfaceContract(unittest.TestCase):
+    def test_compressed_records(self):
+        try:
+            import zstandard
+        except ImportError:
+            self.skipTest('zstandard unavailable')
+        bits = [(0xffffffff, 1, 0x80000000), (1, 0, 0x3f000000), (0, 3, 1)]
+        data = b''.join(struct.pack('<3I', *row) for row in bits)
+        from dataclasses import replace
+        cell = replace(sparse_cell(np.zeros((10,10,10))), data=data)
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp)/'surface'
+            for codec in (1, 2):
+                payload, _ = make_file([(0,cell),(10,cell)], codec, chunk_vertices=2)
+                path.write_bytes(payload)
+                with surface.SurfaceReader(path) as reader:
+                    self.assertEqual([f.cells[0].data for f in reader], [data, data])
+                    self.assertTrue(reader.complete)
+                payload[surface.FILE.size+surface.FRAME.size+surface.CELL.size+24] ^= 1
+                path.write_bytes(payload)
+                with self.assertRaises(surface.SurfaceFormatError):
+                    with surface.SurfaceReader(path) as reader:
+                        list(reader)
+
     def check_field(self, interior):
         phi = np.pad(np.asarray(interior, dtype=np.float32), 1)
         lower, values, needed = dense_oracle(phi)

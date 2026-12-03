@@ -127,6 +127,28 @@ struct Vertex {
     float phi;
 };
 
+// Codec 2: take differences of the three unsigned 32-bit words separately,
+// starting at zero in each chunk. Store the 12 byte lanes consecutively before
+// Zstd. Subtraction wraps modulo 2^32; phi is never converted or rounded.
+constexpr std::uint32_t kDeltaZstd = 2;
+inline void pack_delta_lanes(const Vertex* vertices, std::size_t count, unsigned char* output) {
+    const auto* bytes = reinterpret_cast<const unsigned char*>(vertices);
+    for (std::size_t word = 0; word < 3; ++word) {
+        auto* lane = output + 4 * word * count;
+        std::uint32_t previous = 0;
+        for (std::size_t i = 0; i < count; ++i) {
+            std::uint32_t value;
+            std::memcpy(&value, bytes + sizeof(Vertex) * i + 4 * word, sizeof(value));
+            const std::uint32_t delta = value - previous;
+            previous = value;
+            lane[i] = static_cast<unsigned char>(delta);
+            lane[count + i] = static_cast<unsigned char>(delta >> 8);
+            lane[2 * count + i] = static_cast<unsigned char>(delta >> 16);
+            lane[3 * count + i] = static_cast<unsigned char>(delta >> 24);
+        }
+    }
+}
+
 struct ChunkHeader {
     char magic[8];  // "P3SCHK1"
     std::uint64_t vertices, stored_bytes, checksum;  // CRC of decoded vertices.

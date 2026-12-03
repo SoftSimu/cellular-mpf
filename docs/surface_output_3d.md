@@ -35,7 +35,7 @@ therefore applies backpressure; frames are not silently dropped.
 
 The device packing buffer and matching pinned host buffer are each bounded by
 64 MiB **per participating GPU**, plus small count/metadata arrays. CPU compression
-uses one additional buffer sized to the current batch's compressed-size bounds.
+uses a shared byte-lane buffer (at most 64 MiB) and a buffer for the compressed batch.
 Large batches use two CPU threads by default. `--surface-compression-threads`
 selects one to four threads without changing the stored bytes or chunk order.
 For the tested two-GH200 configuration, request four CPU cores for two compression
@@ -95,8 +95,8 @@ deserves a support-sizing warning rather than being treated as a real cell face.
 
 ## Reading and verification
 
-The standalone reader needs Python 3.10+. Install `numpy` for reconstruction
-and `zstandard` to read compressed files. The pinned reconstruction/contact
+The standalone reader needs Python 3.10+. Install `numpy` and `zstandard` to
+read compressed files and reconstruct surfaces. The pinned reconstruction/contact
 test environment uses Python 3.11+:
 
 ```sh
@@ -153,6 +153,13 @@ cell header and zero or more vertex chunks per cell, and a frame commit footer.
 A terminal marker records successful stream closure. CRC-32/ISO-HDLC checks the
 header, decoded chunks, and on-disk frame transaction; it is not authentication.
 Vertex records contain a uint64 padded-grid index and float32 sample (12 bytes).
+New Zstd files use codec 2. Within each chunk the writer differences the low
+index word, high index word and float bit pattern separately (unsigned 32-bit
+arithmetic, starting from zero). It groups equal byte positions into twelve
+contiguous lanes, in little-endian word order, then applies Zstd. Decoding
+restores the original records and their order before checking the chunk CRC.
+The same reader accepts uncompressed files (codec 0) and earlier Zstd files
+(codec 1); record cadence and reconstruction are identical for all three.
 Cell/chunk order is not a persistent identity: different device ownership can
 change packing order without changing the saved samples.
 

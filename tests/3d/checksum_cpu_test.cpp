@@ -46,6 +46,12 @@ bool check(const unsigned char* data, std::size_t size, std::uint64_t initial) {
 } // namespace
 
 int main() {
+    const pf3d::surface::Vertex sample[] = {{0xffffffffu, 1u, -0.0f}, {1u, 0u, 0.5f}};
+    unsigned char lanes[sizeof(sample)]{};
+    pf3d::surface::pack_delta_lanes(sample, 2, lanes);
+    const unsigned char golden[] = {255,2, 255,0, 255,0, 255,0, 1,255, 0,255,
+                                    0,255, 0,255, 0,0, 0,0, 0,0, 128,191};
+    if (std::memcmp(lanes, golden, sizeof(lanes)) != 0) return 5;
     if (ckpt3d::crc64_ecma("123456789", 9) != UINT64_C(0x6c40df5f0b497347)
         || pf3d::surface::crc32_update(0, "123456789", 9) != UINT32_C(0xcbf43926)
         || !check(nullptr, 0, UINT64_C(0x123456789abcdef0))) return 1;

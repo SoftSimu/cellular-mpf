@@ -283,7 +283,7 @@ struct SurfaceOutput3D::Impl {
     std::uint64_t frames = 0, last_step = 0, frame_crc = 0;
     std::vector<std::int64_t> identity;
     std::vector<std::unique_ptr<DeviceWorkspace>> workspaces;
-    std::vector<unsigned char> encoded;
+    std::vector<unsigned char> encoded, filtered;
 
     ~Impl() { finish(false); }
 
@@ -421,8 +421,10 @@ struct SurfaceOutput3D::Impl {
         std::size_t stored_bytes = raw_bytes;
 #ifdef PF_BOUNDARY_ZSTD
         if (compress) {
+            filtered.resize(raw_bytes);
+            surface::pack_delta_lanes(data, count, filtered.data());
             encoded.resize(ZSTD_compressBound(raw_bytes));
-            stored_bytes = ZSTD_compress(encoded.data(), encoded.size(), data, raw_bytes, 1);
+            stored_bytes = ZSTD_compress(encoded.data(), encoded.size(), filtered.data(), raw_bytes, 1);
             if (ZSTD_isError(stored_bytes)) return fail(ZSTD_getErrorName(stored_bytes));
             stored = encoded.data();
         }
@@ -457,15 +459,19 @@ struct SurfaceOutput3D::Impl {
             if (count) capacity += ZSTD_compressBound(static_cast<std::size_t>(count) * sizeof(surface::Vertex));
         }
         encoded.resize(capacity);
+        filtered.resize((plan.cell_offsets[end] - begin) * sizeof(surface::Vertex));
         const auto encode = [&](int lo, int hi) {
             for (int slot = lo; slot < hi; ++slot) {
                 const auto count = plan.cell_offsets[slot + 1] - plan.cell_offsets[slot];
                 if (!count) continue;
-                const auto* data = plan.workspace->host + (plan.cell_offsets[slot] - begin);
+                const auto offset = plan.cell_offsets[slot] - begin;
+                const auto* data = plan.workspace->host + offset;
                 const auto bytes = static_cast<std::size_t>(count) * sizeof(surface::Vertex);
+                auto* input = filtered.data() + offset * sizeof(surface::Vertex);
+                surface::pack_delta_lanes(data, count, input);
                 auto& chunk = chunks[slot - first];
                 const auto stored = ZSTD_compress(encoded.data() + chunk.offset,
-                    ZSTD_compressBound(bytes), data, bytes, 1);
+                    ZSTD_compressBound(bytes), input, bytes, 1);
                 if (ZSTD_isError(stored)) return fail(ZSTD_getErrorName(stored));
                 chunk.size = stored;
                 chunk.checksum = surface::crc32_update(0, data, bytes);
@@ -622,7 +628,7 @@ bool SurfaceOutput3D::open(const std::string& path, const SimParams3D& params,
         surface::FileHeader h{};
         std::memcpy(h.magic, "PF3SUR1", 8);
         h.version = 1; h.header_bytes = sizeof(h); h.cells = params.num_cells;
-        h.boundary_flags = params.boundary_flags; h.codec = compress ? 1 : 0;
+        h.boundary_flags = params.boundary_flags; h.codec = compress ? surface::kDeltaZstd : 0;
         h.vertex_bytes = sizeof(surface::Vertex); h.cell_bytes = sizeof(surface::Cell);
         h.frame_bytes = sizeof(surface::FrameHeader);
         h.nx = params.Nx; h.ny = params.Ny; h.nz = params.Nz;

@@ -29,6 +29,7 @@ CHUNK = struct.Struct('<8s3Q')
 FOOTER = struct.Struct('<8s3Q')
 VERTEX = struct.Struct('<Qf')
 MAX_CHUNK_BYTES = (64 * 1024 * 1024 // VERTEX.size) * VERTEX.size
+DELTA_ZSTD = 2
 
 
 class SurfaceFormatError(ValueError):
@@ -37,6 +38,16 @@ class SurfaceFormatError(ValueError):
 
 class IncompleteSurfaceStream(SurfaceFormatError):
     pass
+
+
+def unpack_delta_lanes(data):
+    try:
+        import numpy as np
+    except ImportError as error:
+        raise SurfaceFormatError('install numpy to read delta-coded surfaces') from error
+    words = np.frombuffer(data, 'u1').reshape(12, -1).T.copy().ravel().view('<u4').reshape(-1, 3)
+    np.cumsum(words, axis=0, dtype='<u4', out=words)
+    return words.tobytes()
 
 
 @dataclass(frozen=True)
@@ -162,7 +173,7 @@ class SurfaceReader:
             if (magic != b'PF3SUR1\0' or version != 1 or header_bytes != FILE.size
                     or vertex_bytes != VERTEX.size or cell_bytes != CELL.size
                     or frame_bytes != FRAME.size or flags not in (3, 7, 11, 19, 35)
-                    or codec not in (0, 1) or not 0 < cells <= 1_000_000
+                    or codec not in (0, 1, DELTA_ZSTD) or not 0 < cells <= 1_000_000
                     or min(nx, ny, nz) <= 0 or nx != ny or (flags == 7 and nx != nz)
                     or interval <= 0 or level != 0.5 or classification != 1 or shell != 1
                     or reserved != 0 or zlib.crc32(canonical) != checksum
@@ -205,7 +216,7 @@ class SurfaceReader:
                 or stored > MAX_CHUNK_BYTES + 1024 * 1024):
             raise SurfaceFormatError('invalid or over-limit surface chunk')
         data = self._read(stored, frame=True)
-        if self.header.codec == 1:
+        if self.header.codec != 0:
             try:
                 import zstandard
             except ImportError as error:
@@ -214,7 +225,11 @@ class SurfaceReader:
                 data = zstandard.ZstdDecompressor().decompress(data, max_output_size=decoded_bytes)
             except zstandard.ZstdError as error:
                 raise SurfaceFormatError('invalid zstd surface chunk') from error
-        if len(data) != decoded_bytes or zlib.crc32(data) != checksum:
+        if len(data) != decoded_bytes:
+            raise SurfaceFormatError('surface chunk size mismatch')
+        if self.header.codec == DELTA_ZSTD:
+            data = unpack_delta_lanes(data)
+        if zlib.crc32(data) != checksum:
             raise SurfaceFormatError('surface chunk size or checksum mismatch')
         return data, stored
 
